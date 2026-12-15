@@ -8,15 +8,24 @@ on:
     branches:
       - main
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 4 * * 0"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and package only; no GitHub release or Wally publish
+        type: boolean
+        default: true
+      exhaustive:
+        description: Run exhaustive property tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -28,14 +37,35 @@ jobs:
     name: Lint, Coverage & Mutation
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
+    outputs:
+      releasable: ${{ steps.changes.outputs.releasable }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - uses: kohltastrophe/sert/actions/setup@v0.1.0
+      - name: Detect changes
+        id: changes
+        run: |
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "src=true" >> "$GITHUB_OUTPUT"
+            echo "releasable=true" >> "$GITHUB_OUTPUT"
+          else
+            if git diff --name-only "$base" HEAD -- src/ | grep -q .; then
+              echo "src=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "src=false" >> "$GITHUB_OUTPUT"
+            fi
+            if git log --format='%s%n%b' "$base..HEAD" | grep -Eq '^(feat|fix|perf|security)(\([^)]*\))?(!)?:|^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:|^chore(\(release\))?:[[:space:]]*release[[:space:]]|^Revert "'; then
+              echo "releasable=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "releasable=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - uses: kohltastrophe/sert/actions/setup@v0.4.0
 
       - name: Conventional Commits and version check
         uses: kohltastrophe/release@v1
@@ -52,14 +82,52 @@ jobs:
         run: python3 tools/sert.py coverage --min 95 --badge
 
       - name: sert mutate
-        if: "!startsWith(github.event.head_commit.message || github.event.pull_request.title, 'chore: release')"
+        if: "steps.changes.outputs.src == 'true' && !startsWith(github.event.head_commit.message || github.event.pull_request.title, 'chore: release')"
         run: python3 tools/sert.py mutate --no-coverage-run --min 85
 
-      - name: Update coverage badge
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/sert.py coverage --badge-branch --badge-push
+        with:
+          name: coverage-badge
+          path: coverage.json
+          if-no-files-found: error
+          overwrite: true
+
+  badge:
+    name: Update Coverage Badge
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: badges
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: coverage-badge
+
+      - name: Commit coverage.json onto badges
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          parent=""
+          if git ls-remote --exit-code --heads origin badges > /dev/null; then
+            git fetch --no-tags origin refs/heads/badges:refs/heads/badges
+            parent="-p refs/heads/badges"
+          fi
+          blob=$(git hash-object -w coverage.json)
+          tree=$(printf '100644 blob %s\tcoverage.json\n' "$blob" | git mktree)
+          if [ -z "$parent" ] || [ "$(git rev-parse refs/heads/badges^{tree})" != "$tree" ]; then
+            msg=$(python3 -c 'import json; print("badge: coverage " + json.load(open("coverage.json"))["message"])')
+            commit=$(git commit-tree "$tree" $parent -m "$msg")
+            git push origin "$commit:refs/heads/badges"
+          fi
 
   roblox:
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -75,20 +143,42 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: kohltastrophe/sert/actions/setup@v0.1.0
-
-      - name: Build the place
-        run: rojo build test/default.project.json --output "$RUNNER_TEMP/sert-cloud.rbxl"
+      - uses: kohltastrophe/sert/actions/setup@v0.4.0
 
       - name: sert cloud
         env:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           ROBLOX_UNIVERSE_ID: ${{ secrets.ROBLOX_UNIVERSE_ID || secrets.ROBLOX_TEST_UNIVERSE_ID }}
           ROBLOX_PLACE_ID: ${{ secrets.ROBLOX_PLACE_ID || secrets.ROBLOX_TEST_PLACE_ID }}
-        run: python3 tools/sert.py cloud --place "$RUNNER_TEMP/sert-cloud.rbxl" --script test/spec.client.luau
+        run: python3 tools/sert.py cloud
+
+  release:
+    needs: [check, roblox]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.releasable == 'true')
+    uses: kohltastrophe/release/.github/workflows/roblox.yml@v1
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    with:
+      environment: release
+      rojo-project: default.project.json
+      rojo-output: dist/HyperLogLog.rbxm
+      wally: true
+      wally-package: true
+      wally-package-output: dist/HyperLogLog-{version}-package.zip
+      title: HyperLogLog {version}
+      checksums: dist/SHA256SUMS
+      artifact-name: release
+      dist-branch: dist
+      dist-paths: LICENSE.md default.project.json src
+      dist-label: HyperLogLog
+    secrets: inherit
 
   exhaustive:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.exhaustive == 'true')
     name: Exhaustive Properties
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -97,9 +187,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: kohltastrophe/sert/actions/setup@v0.1.0
-        with:
-          rokit: "false"
+      - uses: kohltastrophe/sert/actions/setup@v0.4.0
 
       - name: sert run --exhaustive
         run: python3 tools/sert.py run --exhaustive

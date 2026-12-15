@@ -634,7 +634,7 @@ sert.test("merge · union across all sparse/dense combinations, self-merge, and 
 	)
 
 	-- 5. Precision mismatch throws
-	sert.fails(function()
+	sert.throws(function()
 		local a = HyperLogLog.new(8)
 		local b = HyperLogLog.new(10)
 		a:merge(b)
@@ -932,7 +932,7 @@ local function sketchEq(a: any, b: any): boolean
 end
 
 local function genSketch(p: number)
-	return function(g: any)
+	return gen.custom(function(g: any)
 		local HyperLogLog = getHLL()
 		local hll = HyperLogLog.new(p)
 		local mode = g:pick({ "empty", "sparse", "dense" })
@@ -949,7 +949,7 @@ local function genSketch(p: number)
 			end
 		end
 		return hll
-	end
+	end)
 end
 
 sert.laws.algebra("HyperLogLog merge", {
@@ -1129,11 +1129,11 @@ sert.laws.differential("HyperLogLog vs exact set oracle", {
 	end,
 }, { runs = 60 })
 
-sert.check(
+sert.prop(
 	"adversarial · add handles boundaryInt, boundaryFloat, malformedString, and buffers across sparse and dense modes",
-	{
-		gen.pick({ 4, 6, 10 }),
-		gen.list(
+	function(g)
+		local p = g:draw(gen.pick({ 4, 6, 10 }))
+		local items = g:draw(gen.list(
 			gen.oneOf({
 				gen.boundaryInt(),
 				gen.boundaryFloat(),
@@ -1142,9 +1142,7 @@ sert.check(
 			}),
 			1,
 			16
-		),
-	},
-	function(p: number, items: { any })
+		))
 		local HyperLogLog = getHLL()
 		local hll = HyperLogLog.new(p)
 		local dup = HyperLogLog.new(p)
@@ -1167,21 +1165,19 @@ sert.check(
 	{ runs = 50 }
 )
 
-sert.check(
+sert.prop(
 	"adversarial · deserialize safely validates truncated buffers, bit-flipped headers, corrupted registers, and non-buffers",
-	{
-		genSketch(4),
-		gen.boundaryInt(0, 255),
-		gen.boundaryInt(0, 32),
-		gen.oneOf({
+	function(g)
+		local sketch = g:draw(genSketch(4))
+		local mask = g:draw(gen.boundaryInt(0, 255))
+		local byteIdx = g:draw(gen.boundaryInt(0, 32))
+		local rawPayload = g:draw(gen.oneOf({
 			gen.malformedString(),
 			gen.boundaryInt(),
 			gen.boundaryFloat(),
 			gen.bytes(0, 24),
 			gen.adversarial(1),
-		}),
-	},
-	function(sketch: any, mask: number, byteIdx: number, rawPayload: any)
+		}))
 		local HyperLogLog = getHLL()
 
 		local function assertValidOrNil(candidate: any)
@@ -1216,11 +1212,10 @@ sert.check(
 	{ runs = 60 }
 )
 
-sert.check("adversarial · merge rejects mismatched precisions without mutating target sketch", {
-	gen.int(4, 18),
-	gen.int(4, 18),
-	gen.list(gen.boundaryInt(-100, 100), 0, 8),
-}, function(p1: number, p2: number, items: { number })
+sert.prop("adversarial · merge rejects mismatched precisions without mutating target sketch", function(g)
+	local p1 = g:draw(gen.int(4, 18))
+	local p2 = g:draw(gen.int(4, 18))
+	local items = g:draw(gen.list(gen.boundaryInt(-100, 100), 0, 8))
 	if p1 == p2 then
 		p2 = if p1 < 18 then p1 + 1 else 4
 	end
@@ -1234,7 +1229,7 @@ sert.check("adversarial · merge rejects mismatched precisions without mutating 
 	local beforeBytes = buffer.tostring(a:serialize())
 	local beforeEst = a:estimate()
 
-	sert.fails(function()
+	sert.throws(function()
 		a:merge(b)
 	end, "Cannot merge HyperLogLog objects with different precision")
 
@@ -1242,12 +1237,11 @@ sert.check("adversarial · merge rejects mismatched precisions without mutating 
 	sert.eq(a:estimate(), beforeEst)
 end, { runs = 40 })
 
-sert.check("algebraic laws · merge forms a commutative, associative, idempotent semilattice", {
-	gen.int(4, 8),
-	gen.list(gen.int(1, 60), 0, 12),
-	gen.list(gen.int(1, 60), 0, 12),
-	gen.list(gen.int(1, 60), 0, 12),
-}, function(p: number, itemsA: { number }, itemsB: { number }, itemsC: { number })
+sert.prop("algebraic laws · merge forms a commutative, associative, idempotent semilattice", function(g)
+	local p = g:draw(gen.int(4, 8))
+	local itemsA = g:draw(gen.list(gen.int(1, 60), 0, 12))
+	local itemsB = g:draw(gen.list(gen.int(1, 60), 0, 12))
+	local itemsC = g:draw(gen.list(gen.int(1, 60), 0, 12))
 	local HyperLogLog = getHLL()
 
 	local function build(list: { number })
@@ -1304,7 +1298,7 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 	end,
 	commands = {
 		add = {
-			gen = function(g)
+			gen = function(_state, g)
 				return { idx = g:int(1, 3), item = g:int(1, 24) }
 			end,
 			run = function(sut, arg)
@@ -1315,7 +1309,7 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 			end,
 		},
 		merge = {
-			gen = function(g)
+			gen = function(_state, g)
 				return { dst = g:int(1, 3), src = g:int(1, 3) }
 			end,
 			run = function(sut, arg)
@@ -1328,7 +1322,7 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 			end,
 		},
 		cloneInto = {
-			gen = function(g)
+			gen = function(_state, g)
 				return { dst = g:int(1, 3), src = g:int(1, 3) }
 			end,
 			run = function(sut, arg)
@@ -1339,7 +1333,7 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 			end,
 		},
 		clear = {
-			gen = function(g)
+			gen = function(_state, g)
 				return g:int(1, 3)
 			end,
 			run = function(sut, idx)
@@ -1350,7 +1344,7 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 			end,
 		},
 		roundtrip = {
-			gen = function(g)
+			gen = function(_state, g)
 				return g:int(1, 3)
 			end,
 			run = function(sut, idx)
@@ -1362,29 +1356,31 @@ sert.model("stateful counter fleet · add, merge, clone, clear, and serialize/de
 			next = function(_state, _idx) end,
 		},
 	},
-	invariant = function(state, sut)
-		local HyperLogLog = sut.HyperLogLog
-		for i = 1, 3 do
-			local expected = HyperLogLog.new(4)
-			for item in state.sets[i] do
-				expected:add(item)
+	invariants = {
+		matchesGroundTruth = function(state, sut)
+			local HyperLogLog = sut.HyperLogLog
+			for i = 1, 3 do
+				local expected = HyperLogLog.new(4)
+				for item in state.sets[i] do
+					expected:add(item)
+				end
+				sert.eq(sut.counters[i]:serialize(), expected:serialize())
+				sert.eq(sut.counters[i]:estimate(), expected:estimate())
 			end
-			sert.eq(sut.counters[i]:serialize(), expected:serialize())
-			sert.eq(sut.counters[i]:estimate(), expected:estimate())
-		end
-	end,
+		end,
+	},
 }, { runs = 30, length = 16 })
 
 -- ============================================================================
 -- Statistical Accuracy Across Precisions
 -- ============================================================================
 
-sert.each("accuracy · cardinality estimation stays within theoretical error bounds", {
+sert.test.each({
 	{ name = "p=4, n=50", p = 4, n = 50, trials = 10 },
 	{ name = "p=6, n=200", p = 6, n = 200, trials = 10 },
 	{ name = "p=10, n=2000", p = 10, n = 2000, trials = 8 },
 	{ name = "p=14, n=5000", p = 14, n = 5000, trials = 4 },
-}, function(case)
+})("accuracy · cardinality estimation stays within theoretical error bounds", function(case)
 	local HyperLogLog = getHLL()
 	local m = 2 ^ case.p
 	local sigma = 1.04 / math.sqrt(m)
@@ -1407,5 +1403,3 @@ sert.each("accuracy · cardinality estimation stays within theoretical error bou
 	sert(meanRelErr <= 2 * sigma, `p={case.p}: mean relative error {meanRelErr} exceeded 2*sigma ({2 * sigma})`)
 	sert(maxRelErr <= 5 * sigma, `p={case.p}: max relative error {maxRelErr} exceeded 5*sigma ({5 * sigma})`)
 end)
-
-return {}

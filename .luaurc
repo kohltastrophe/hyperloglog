@@ -1,6 +1,7 @@
 {
-	"aliases": {
-		"sert": "./.sert/sert/src",
-		"stage": "./.sert/stage"
-	}
+  "aliases": {
+    "sert": "./.sert/sert/src",
+    "stage": "./.sert/stage",
+    "game": "./.sert/stage/game"
+  }
 }
