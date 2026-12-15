@@ -14,6 +14,23 @@ A HyperLogLog++ cardinality estimator for Luau. It counts distinct numbers, stri
 - **Built-in serialization:** [`serialize`](#hyperloglogserialize) and [`deserialize`](#hyperloglogdeserializedata) pack and validate estimators into a standalone `buffer` for `DataStore` or `MessagingService`.
 - **Cross-server merging:** [`merge`](#hyperloglogmergeother), [`clone`](#hyperloglogclone), and [`clear`](#hyperloglogclear) combine, copy, and reset estimators for multi-server and rolling-window metrics.
 
+## Installation
+
+Add `kohltastrophe/hyperloglog` in `wally.toml`:
+
+```toml
+[dependencies]
+HyperLogLog = "kohltastrophe/hyperloglog@0.1.0"
+```
+
+Or install the Wally package with [pesde](https://pesde.dev) for Roblox:
+
+```sh
+pesde add wally#kohltastrophe/hyperloglog
+```
+
+You can also download `HyperLogLog.rbxm` from [Releases](https://github.com/kohltastrophe/hyperloglog/releases) or vendor the `dist` branch / `src/` directly with Rojo.
+
 ## Quick Start
 
 ```luau
